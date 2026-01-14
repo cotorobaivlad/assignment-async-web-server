@@ -63,8 +63,14 @@ static enum resource_type connection_get_resource_type(struct connection *conn)
 
 struct connection *connection_create(int sockfd)
 {
-	/* TODO: Initialize connection structure on given socket. */
-	return NULL;
+	struct connection *conn = calloc(1, sizeof(*conn));
+	DIE(!conn, "calloc");
+
+	conn->sockfd = sockfd;
+	conn->fd = -1;
+	conn->eventfd = eventfd(0, EFD_NONBLOCK);
+	
+	return conn;
 }
 
 void connection_start_async_io(struct connection *conn)
@@ -76,22 +82,25 @@ void connection_start_async_io(struct connection *conn)
 
 void connection_remove(struct connection *conn)
 {
-	/* TODO: Remove connection handler. */
+	if (conn->sockfd >= 0) {
+		w_epoll_remove_ptr(epollfd, conn->sockfd, conn);
+		close(conn->sockfd);
+	}
+	if (conn->eventfd >= 0) close(conn->eventfd);
+	free(conn);
 }
 
 void handle_new_connection(void)
 {
-	/* TODO: Handle a new connection request on the server socket. */
+	int client_sockfd = accept(listenfd, NULL, NULL);
+	if (client_sockfd < 0) return;
 
-	/* TODO: Accept new connection. */
+	int flags = fcntl(client_sockfd, F_GETFL, 0);
+	fcntl(client_sockfd, F_SETFL, flags | O_NONBLOCK);
 
-	/* TODO: Set socket to be non-blocking. */
-
-	/* TODO: Instantiate new connection handler. */
-
-	/* TODO: Add socket to epoll. */
-
-	/* TODO: Initialize HTTP_REQUEST parser. */
+	struct connection *conn = connection_create(client_sockfd);
+	
+	w_epoll_add_ptr_in(epollfd, client_sockfd, conn);
 }
 
 void receive_data(struct connection *conn)
@@ -195,28 +204,39 @@ int main(void)
 {
 	int rc;
 
-	/* TODO: Initialize asynchronous operations. */
+	// creare socket server
+	listenfd = tcp_create_listener(AWS_LISTEN_PORT, DEFAULT_LISTEN_BACKLOG);
+	DIE(listenfd < 0, "tcp_create_listener");
 
-	/* TODO: Initialize multiplexing. */
+	// initializare epoll
+	epollfd = w_epoll_create();
+	DIE(epollfd < 0, "w_epoll_create");
 
-	/* TODO: Create server socket. */
+	// initializare AIO
+	rc = io_setup(128, &ctx);
+	DIE(rc < 0, "io_setup");
 
-	/* TODO: Add server socket to epoll object*/
+	// adaugare server in multiplexor
+	rc = w_epoll_add_fd_in(epollfd, listenfd);
+	DIE(rc < 0, "w_epoll_add_fd_in");
 
-	/* Uncomment the following line for debugging. */
-	// dlog(LOG_INFO, "Server waiting for connections on port %d\n", AWS_LISTEN_PORT);
-
-	/* server main loop */
 	while (1) {
-		struct epoll_event rev;
+		struct epoll_event ev;
+		rc = epoll_wait(epollfd, &ev, 1, -1);
+		if (rc < 0) {
+			if (errno == EINTR) continue;
+			break;
+		}
 
-		/* TODO: Wait for events. */
-
-		/* TODO: Switch event types; consider
-		 *   - new connection requests (on server socket)
-		 *   - socket communication (on connection sockets)
-		 */
+		if (ev.data.fd == listenfd) {
+			handle_new_connection();
+		} else {
+			handle_client(ev.events, (struct connection *)ev.data.ptr);
+		}
 	}
+
+	io_destroy(ctx);
+	return 0;
 
 	return 0;
 }
