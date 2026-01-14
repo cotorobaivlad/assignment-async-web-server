@@ -68,15 +68,30 @@ struct connection *connection_create(int sockfd)
 	conn->sockfd = sockfd;
 	conn->fd = -1;
 	conn->eventfd = eventfd(0, EFD_NONBLOCK);
+	DIE(conn->eventfd < 0, "eventfd");
+
+	http_parser_init(&conn->request_parser, HTTP_REQUEST);
+	conn->request_parser.data = conn;
 	
 	return conn;
 }
 
 void connection_start_async_io(struct connection *conn)
 {
-	/* TODO: Start asynchronous operation (read from file).
-	 * Use io_submit(2) & friends for reading data asynchronously.
-	 */
+	size_t to_read = (conn->file_size - conn->file_pos > BUFSIZ) ? BUFSIZ : (conn->file_size - conn->file_pos);
+
+	memset(&conn->iocb, 0, sizeof(struct iocb));
+	io_prep_pread(&conn->iocb, conn->fd, conn->send_buffer, to_read, conn->file_pos);
+	io_set_eventfd(&conn->iocb, conn->eventfd);
+
+	conn->state = STATE_ASYNC_ONGOING;
+	struct iocb *piocb[1] = { &conn->iocb };
+
+	// Adăugăm eventfd în epoll pentru a primi notificarea de finalizare
+	w_epoll_add_ptr_in(epollfd, conn->eventfd, conn);
+	
+	if (io_submit(ctx, 1, piocb) < 0)
+		connection_remove(conn);
 }
 
 void connection_remove(struct connection *conn)
@@ -152,9 +167,27 @@ void receive_data(struct connection *conn)
 
 int connection_open_file(struct connection *conn)
 {
-	/* TODO: Open file and update connection fields. */
+	char actual_path[BUFSIZ];
+	const char *rel_path = (conn->request_path[0] == '/') ? conn->request_path + 1 : conn->request_path;
+	
+	snprintf(actual_path, sizeof(actual_path), "%s%s", AWS_DOCUMENT_ROOT, rel_path);
+	conn->fd = open(actual_path, O_RDONLY);
+	if (conn->fd < 0)
+		return -1;
 
-	return -1;
+	struct stat st;
+	fstat(conn->fd, &st);
+	conn->file_size = st.st_size;
+
+	// identificam tipul, dinamic sau static
+	if (strstr(conn->request_path, "static/"))
+		conn->res_type = RESOURCE_TYPE_STATIC;
+	else if (strstr(conn->request_path, "dynamic/"))
+		conn->res_type = RESOURCE_TYPE_DYNAMIC;
+	else
+		conn->res_type = RESOURCE_TYPE_NONE;
+
+	return 0;
 }
 
 void connection_complete_async_io(struct connection *conn)
@@ -185,8 +218,18 @@ int parse_header(struct connection *conn)
 
 enum connection_state connection_send_static(struct connection *conn)
 {
-	/* TODO: Send static data using sendfile(2). */
-	return STATE_NO_STATE;
+	size_t bytes_sent = sendfile(conn->sockfd, conn->fd, (off_t *)&conn->file_pos, conn->file_size - conn->file_pos);
+
+	if (bytes_sent < 0) {
+		if (errno == EAGAIN || errno == EWOULDBLOCK)
+			return STATE_SENDING_DATA;
+		return STATE_CONNECTION_CLOSED;
+	}
+
+	if (conn->file_pos >= conn->file_size)
+		return STATE_DATA_SENT;
+
+	return STATE_SENDING_DATA;
 }
 
 int connection_send_data(struct connection *conn)
@@ -222,22 +265,92 @@ void handle_input(struct connection *conn)
 
 void handle_output(struct connection *conn)
 {
-	/* TODO: Handle output information: may be a new valid requests or notification of
-	 * completion of an asynchronous I/O operation or invalid requests.
-	 */
+	ssize_t bytes_sent;
 
 	switch (conn->state) {
+	// trimitem header-ul
+	case STATE_SENDING_HEADER:
+	case STATE_SENDING_404:
+		bytes_sent = send(conn->sockfd, conn->send_buffer + conn->send_pos, conn->send_len - conn->send_pos, 0);
+
+		if (bytes_sent < 0) {
+			if (errno == EAGAIN || errno == EWOULDBLOCK)
+				return; // buffer-ul e plin, asteptam urmatorul eveniment
+			connection_remove(conn);
+			return;
+		}
+
+		conn->send_pos += bytes_sent;
+
+		// verificam daca am terminat de trimis tot header-ul
+		if (conn->send_pos == conn->send_len) {
+			if (conn->state == STATE_SENDING_404) {
+				// daca a fost eroare 404, inchidem conexiunea acum
+				connection_remove(conn);
+			} else {
+				// daca a fost succes, trecem la trimiterea fisierului
+				conn->state = STATE_SENDING_DATA;
+				conn->send_pos = 0;
+				// putem incerca sa trimitem primele date imediat
+				handle_output(conn);
+			}
+		}
+		break;
+
+	// trimitem continutul fisierului
+	case STATE_SENDING_DATA:
+		if (conn->res_type == RESOURCE_TYPE_STATIC) {
+			// apelam functia care foloseste sendfile
+			conn->state = connection_send_static(conn);
+		} else if (conn->res_type == RESOURCE_TYPE_DYNAMIC) {
+			// pornim citirea asincrona pentru fisiere dinamice
+			connection_start_async_io(conn);
+		}
+		
+		// daca transferul s-a terminat complet, inchidem conexiunea
+		if (conn->state == STATE_DATA_SENT)
+			connection_remove(conn);
+		break;
+
+	case STATE_ASYNC_ONGOING:
+		break;
+
 	default:
-		ERR("Unexpected state\n");
-		exit(1);
+		dlog(LOG_ERR, "Unexpected state: %d\n", conn->state);
+		connection_remove(conn);
+		break;
 	}
 }
 
 void handle_client(uint32_t event, struct connection *conn)
 {
-	/* TODO: Handle new client. There can be input and output connections.
-	 * Take care of what happened at the end of a connection.
-	 */
+	if (conn->state == STATE_ASYNC_ONGOING) {
+		uint64_t val;
+
+		if (read(conn->eventfd, &val, sizeof(val)) > 0) {
+			struct io_event io_ev;
+			struct timespec ts = {0, 0};
+			// preluam rezultatul
+			if (io_getevents(ctx, 1, 1, &io_ev, &ts) > 0) {
+				conn->send_len = io_ev.res;
+				conn->file_pos += conn->send_len;
+				conn->send_pos = 0;
+				conn->state = STATE_DATA_SENT;
+				// scoatem eventfd din epoll pana la urmatoarea citire
+				w_epoll_remove_ptr(epollfd, conn->eventfd, conn);
+				handle_output(conn); // trimitem bufferul pe socket
+			}
+		}
+		return;
+	}
+	if (event & EPOLLIN) {
+		// daca primim date, chemam functia de citire
+		receive_data(conn);
+	}
+	if (event & EPOLLOUT) {
+		// daca socket-ul e gata sa primeasca date
+		handle_output(conn);
+	}
 }
 
 int main(void)
