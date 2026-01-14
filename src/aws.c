@@ -35,10 +35,9 @@ static int aws_on_path_cb(http_parser *p, const char *buf, size_t len)
 {
 	struct connection *conn = (struct connection *)p->data;
 
-	memcpy(conn->request_path, buf, len);
-	conn->request_path[len] = '\0';
+	strncat(conn->request_path, buf, len);
+	
 	conn->have_path = 1;
-
 	return 0;
 }
 
@@ -86,16 +85,20 @@ void connection_remove(struct connection *conn)
 		w_epoll_remove_ptr(epollfd, conn->sockfd, conn);
 		close(conn->sockfd);
 	}
-	if (conn->eventfd >= 0) close(conn->eventfd);
+	if (conn->eventfd >= 0) 
+		close(conn->eventfd);
 	free(conn);
 }
 
 void handle_new_connection(void)
 {
 	int client_sockfd = accept(listenfd, NULL, NULL);
-	if (client_sockfd < 0) return;
+
+	if (client_sockfd < 0)
+		return;
 
 	int flags = fcntl(client_sockfd, F_GETFL, 0);
+
 	fcntl(client_sockfd, F_SETFL, flags | O_NONBLOCK);
 
 	struct connection *conn = connection_create(client_sockfd);
@@ -105,9 +108,46 @@ void handle_new_connection(void)
 
 void receive_data(struct connection *conn)
 {
-	/* TODO: Receive message on socket.
-	 * Store message in recv_buffer in struct connection.
-	 */
+		ssize_t bytes_recv;
+		struct http_parser_settings settings = {0};
+		settings.on_path = aws_on_path_cb;
+	
+		// citim datele de pe socket
+		bytes_recv = recv(conn->sockfd, conn->recv_buffer + conn->recv_len,
+			BUFSIZ - conn->recv_len, 0);
+	
+		if (bytes_recv <= 0) {
+			if (bytes_recv < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+				return;
+			connection_remove(conn);
+			return;
+		}
+	
+		// executăm parserul
+		size_t old_len = conn->recv_len;
+		conn->recv_len += bytes_recv;
+		
+		http_parser_execute(&conn->request_parser, &settings, conn->recv_buffer + old_len,
+			bytes_recv);
+	
+		if (strstr(conn->recv_buffer, "\r\n\r\n")) {
+			conn->state = STATE_REQUEST_RECEIVED;
+			
+			// incercăm deschiderea fisierului cerut
+			if (connection_open_file(conn) < 0) {
+				conn->state = STATE_SENDING_404;
+				// buffer-ul de trimitere cu mesajul de eroare
+				conn->send_len = sprintf(conn->send_buffer, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+			} else {
+				conn->state = STATE_SENDING_HEADER;
+				// buffer-ul cu header-ul de succes
+				conn->send_len = sprintf(conn->send_buffer, "HTTP/1.1 200 OK\r\nContent-Length: %ld\r\nConnection: close\r\n\r\n", conn->file_size);
+			}
+			
+			conn->send_pos = 0;
+			// trecem în modul de scriere pentru a trimite header-ul pregatit
+			w_epoll_update_ptr_out(epollfd, conn->sockfd, conn);
+		}
 }
 
 int connection_open_file(struct connection *conn)
@@ -224,7 +264,8 @@ int main(void)
 		struct epoll_event ev;
 		rc = epoll_wait(epollfd, &ev, 1, -1);
 		if (rc < 0) {
-			if (errno == EINTR) continue;
+			if (errno == EINTR)
+				continue;
 			break;
 		}
 
@@ -236,7 +277,5 @@ int main(void)
 	}
 
 	io_destroy(ctx);
-	return 0;
-
 	return 0;
 }
