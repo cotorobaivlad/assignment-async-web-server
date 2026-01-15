@@ -137,7 +137,7 @@ void handle_new_connection(void)
 	fcntl(client_sockfd, F_SETFL, flags | O_NONBLOCK);
 
 	struct connection *conn = connection_create(client_sockfd);
-	
+
 	conn->state = STATE_RECEIVING_DATA;
 	w_epoll_add_ptr_in(epollfd, client_sockfd, conn);
 }
