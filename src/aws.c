@@ -96,7 +96,8 @@ struct connection *connection_create(int sockfd)
 
 void connection_start_async_io(struct connection *conn)
 {
-	size_t to_read = (conn->file_size - conn->file_pos > BUFSIZ) ? BUFSIZ : (conn->file_size - conn->file_pos);
+	size_t to_read = (conn->file_size - conn->file_pos > BUFSIZ) ?
+	BUFSIZ : (conn->file_size - conn->file_pos);
 
 	memset(&conn->iocb, 0, sizeof(struct iocb));
 	io_prep_pread(&conn->iocb, conn->fd, conn->send_buffer, to_read, conn->file_pos);
@@ -136,6 +137,7 @@ void handle_new_connection(void)
 	fcntl(client_sockfd, F_SETFL, flags | O_NONBLOCK);
 
 	struct connection *conn = connection_create(client_sockfd);
+	
 	conn->state = STATE_RECEIVING_DATA;
 	w_epoll_add_ptr_in(epollfd, client_sockfd, conn);
 }
@@ -167,7 +169,8 @@ void receive_data(struct connection *conn)
 int connection_open_file(struct connection *conn)
 {
 	char actual_path[BUFSIZ];
-	const char *rel_path = (conn->request_path[0] == '/') ? conn->request_path + 1 : conn->request_path;
+	const char *rel_path = (conn->request_path[0] == '/') ?
+	conn->request_path + 1 : conn->request_path;
 
 	snprintf(actual_path, sizeof(actual_path), "%s%s", AWS_DOCUMENT_ROOT, rel_path);
 	conn->fd = open(actual_path, O_RDONLY);
@@ -175,6 +178,7 @@ int connection_open_file(struct connection *conn)
 		return -1;
 
 	struct stat st;
+
 	fstat(conn->fd, &st);
 	conn->file_size = st.st_size;
 	return 0;
@@ -209,7 +213,8 @@ int parse_header(struct connection *conn)
 enum connection_state connection_send_static(struct connection *conn)
 {
 	while (conn->file_pos < conn->file_size) {
-		ssize_t bytes = sendfile(conn->sockfd, conn->fd, (off_t *)&conn->file_pos, conn->file_size - conn->file_pos);
+		ssize_t bytes = sendfile(conn->sockfd, conn->fd, (off_t *)&conn->file_pos,
+		conn->file_size - conn->file_pos);
 
 		if (bytes < 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK)
@@ -224,7 +229,8 @@ enum connection_state connection_send_static(struct connection *conn)
 
 int connection_send_data(struct connection *conn)
 {
-	ssize_t bytes = send(conn->sockfd, conn->send_buffer + conn->send_pos, conn->send_len - conn->send_pos, 0);
+	ssize_t bytes = send(conn->sockfd, conn->send_buffer + conn->send_pos,
+		conn->send_len - conn->send_pos, 0);
 
 	if (bytes < 0)
 		return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
@@ -252,6 +258,7 @@ void handle_input(struct connection *conn)
 	case STATE_ASYNC_ONGOING:
 		{
 			uint64_t val;
+
 			if (read(conn->eventfd, &val, sizeof(val)) > 0) {
 				connection_complete_async_io(conn);
 				w_epoll_remove_ptr(epollfd, conn->eventfd, conn);
@@ -289,14 +296,14 @@ void handle_output(struct connection *conn)
 					return;
 				}
 				return;
-			} else {
-				connection_send_dynamic(conn);
-				return;
 			}
-
+			connection_send_dynamic(conn);
+			return;
 		case STATE_DATA_SENT:
-			if (connection_send_data(conn) < 0) return;
-			if (conn->send_pos < conn->send_len) return;
+			if (connection_send_data(conn) < 0)
+				return;
+			if (conn->send_pos < conn->send_len)
+				return;
 
 			if (conn->file_pos < conn->file_size) {
 				conn->state = STATE_SENDING_DATA;
