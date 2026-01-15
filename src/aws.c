@@ -96,8 +96,7 @@ struct connection *connection_create(int sockfd)
 
 void connection_start_async_io(struct connection *conn)
 {
-	size_t to_read = (conn->file_size - conn->file_pos > BUFSIZ) ?
-	BUFSIZ : (conn->file_size - conn->file_pos);
+	size_t to_read = (conn->file_size - conn->file_pos > BUFSIZ) ? BUFSIZ : (conn->file_size - conn->file_pos);
 
 	memset(&conn->iocb, 0, sizeof(struct iocb));
 	io_prep_pread(&conn->iocb, conn->fd, conn->send_buffer, to_read, conn->file_pos);
@@ -169,8 +168,7 @@ void receive_data(struct connection *conn)
 int connection_open_file(struct connection *conn)
 {
 	char actual_path[BUFSIZ];
-	const char *rel_path = (conn->request_path[0] == '/') ?
-	conn->request_path + 1 : conn->request_path;
+	const char *rel_path = (conn->request_path[0] == '/') ? conn->request_path + 1 : conn->request_path;
 
 	snprintf(actual_path, sizeof(actual_path), "%s%s", AWS_DOCUMENT_ROOT, rel_path);
 	conn->fd = open(actual_path, O_RDONLY);
