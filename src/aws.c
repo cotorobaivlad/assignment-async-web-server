@@ -36,7 +36,7 @@ static int aws_on_path_cb(http_parser *p, const char *buf, size_t len)
 	struct connection *conn = (struct connection *)p->data;
 
 	strncat(conn->request_path, buf, len);
-	
+
 	return 0;
 }
 
@@ -81,7 +81,7 @@ static enum resource_type connection_get_resource_type(struct connection *conn)
 struct connection *connection_create(int sockfd)
 {
 	struct connection *conn = calloc(1, sizeof(*conn));
-	
+
 	DIE(!conn, "calloc");
 	conn->sockfd = sockfd;
 	conn->fd = -1;
@@ -90,7 +90,7 @@ struct connection *connection_create(int sockfd)
 
 	http_parser_init(&conn->request_parser, HTTP_REQUEST);
 	conn->request_parser.data = conn;
-	
+
 	return conn;
 }
 
@@ -119,7 +119,7 @@ void connection_remove(struct connection *conn)
 	}
 	if (conn->fd >= 0)
 		close(conn->fd);
-	if (conn->eventfd >= 0) 
+	if (conn->eventfd >= 0)
 		close(conn->eventfd);
 	free(conn);
 }
@@ -168,7 +168,7 @@ int connection_open_file(struct connection *conn)
 {
 	char actual_path[BUFSIZ];
 	const char *rel_path = (conn->request_path[0] == '/') ? conn->request_path + 1 : conn->request_path;
-	
+
 	snprintf(actual_path, sizeof(actual_path), "%s%s", AWS_DOCUMENT_ROOT, rel_path);
 	conn->fd = open(actual_path, O_RDONLY);
 	if (conn->fd < 0)
@@ -178,7 +178,6 @@ int connection_open_file(struct connection *conn)
 	fstat(conn->fd, &st);
 	conn->file_size = st.st_size;
 	return 0;
-
 }
 
 void connection_complete_async_io(struct connection *conn)
@@ -205,7 +204,6 @@ int parse_header(struct connection *conn)
 		connection_prepare_send_reply_header(conn);
 	}
 	return 1;
-
 }
 
 enum connection_state connection_send_static(struct connection *conn)
